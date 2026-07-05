@@ -1,36 +1,44 @@
+<div align="center">
+
 # 🔔 ClaudeNotification
 
-Desktop pings for [Claude Code](https://claude.com/claude-code) on Windows — get a gentle popup and a soft chime whenever Claude **needs your input**, asks for **permission**, or **finishes a turn**. Start a task, go watch a video, and get pulled back exactly when you're needed.
+**Stop babysitting your Claude Code runs.**
+Get a soft chime and a clean popup the moment Claude needs your input, asks for permission, or finishes a task — so you can walk away and get pulled back *exactly* when it matters.
 
-> **Why this exists:** Claude Code can already notify you — *if* Windows toasts are turned on. But if you've disabled Windows notifications globally (Settings → System → Notifications → off), every toast silently vanishes and you never find out. ClaudeNotification detects that and falls back to a lightweight popup window that shows up **regardless** of your Windows notification settings.
+![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)
+![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)
+![For Claude Code](https://img.shields.io/badge/for-Claude%20Code-D97757)
+![License](https://img.shields.io/badge/license-MIT-3DA639)
+![Stars](https://img.shields.io/github/stars/akinalpfdn/ClaudeNotification?style=flat&logo=github)
 
-<!-- Demo: drop a gif/screenshot here, e.g. ![demo](docs/demo.gif) -->
+</div>
 
-## Features
+---
 
-- **Smart backend** — native Windows toast when notifications are enabled, otherwise a focus-safe popup window. Decided at runtime.
-- **Never steals focus** — the popup appears top-most in the corner without pulling you out of a fullscreen video or game (`WS_EX_NOACTIVATE`).
-- **Soft procedural chime** — the alert is synthesized (a gentle two-note sine chime), not a harsh system beep. Fully tweakable.
-- **Two triggers** — when Claude waits for input/permission, and when it finishes a response.
-- **Non-destructive install** — merges into your existing `~/.claude/settings.json` without touching anything else, backs it up first, and is safe to re-run.
-- **One-command uninstall.**
+Claude Code can already notify you… **if** Windows toasts are enabled. Turn Windows notifications off — like a lot of people do — and every toast silently vanishes. You go make coffee, come back twenty minutes later, and Claude has been sitting there waiting for a single yes/no the whole time.
 
-## Requirements
+**ClaudeNotification fixes that.** It checks whether toasts actually work and, when they don't, falls back to a lightweight popup window that shows up *no matter what your Windows settings say* — with a soft, synthesized chime so you hear it even when you're heads-down in something else.
 
-- Windows 10/11
-- Windows PowerShell 5.1+ (built in) — no modules needed for the popup path
-- [Claude Code](https://claude.com/claude-code)
-- *(optional)* [BurntToast](https://github.com/Windos/BurntToast) for the native-toast path: `Install-Module BurntToast -Scope CurrentUser`
+<!-- ▶ Add a short demo gif here — it sells this better than any paragraph:  ![demo](docs/demo.gif) -->
 
-## Install
+## ✨ Features
+
+- 🧠 **Smart backend** — native Windows toast when it works, a focus-safe popup when it doesn't. Decided automatically at runtime.
+- 🎯 **Never steals focus** — appears top-most in the corner without yanking you out of a fullscreen video or game.
+- 🎵 **Soft procedural chime** — a gentle two-note sine tone, synthesized from scratch (no harsh system beep). Reshape the pitch, volume, and tail in one line.
+- 🔔 **Two triggers** — *"needs your input / permission"* and *"finished the turn."*
+- 🛟 **Non-destructive installer** — merges into your existing `settings.json` without touching anything else, backs it up first, and is safe to re-run.
+- 🧹 **One-command uninstall.**
+
+## 🚀 Quick start
 
 ```powershell
-git clone https://github.com/YOUR_USERNAME/ClaudeNotification.git
+git clone https://github.com/akinalpfdn/ClaudeNotification.git
 cd ClaudeNotification
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Then **restart Claude Code** (or open `/hooks` once) so the new hooks load. You'll see a test notification right after install.
+Restart Claude Code (or open `/hooks` once) so the hooks load — you'll get a test ping right away. That's it.
 
 ### Install options
 
@@ -39,12 +47,12 @@ Then **restart Claude Code** (or open `/hooks` once) so the new hooks load. You'
 | `install.ps1` | Install / update (idempotent) |
 | `install.ps1 -Mode toast` | Force a backend: `auto` (default), `toast`, or `popup` |
 | `install.ps1 -NoSound` | Install without the chime |
-| `install.ps1 -Force` | Also flip `disableAllHooks: true` → `false` if set |
+| `install.ps1 -Force` | Also flip `disableAllHooks: true` → `false` if it's set |
 | `install.ps1 -Uninstall` | Remove the hooks and installed files |
 
-## Configuration
+## ⚙️ Configuration
 
-The installer copies `config.json` to `~/.claude/claude-notification/`. Edit it any time:
+The installer drops a `config.json` in `~/.claude/claude-notification/`. Edit it any time:
 
 | Key | Default | Meaning |
 |-----|---------|---------|
@@ -54,7 +62,7 @@ The installer copies `config.json` to `~/.claude/claude-notification/`. Edit it 
 | `accentColor` | `"#40C4FF"` | Popup accent bar + title color |
 | `title` | `"Claude Code"` | Notification title |
 
-### Changing the sound
+### 🎚️ Make the sound yours
 
 The chime is generated by `gen-sound.ps1` — re-run it with different parameters to reshape it:
 
@@ -69,38 +77,44 @@ powershell -File "$env:USERPROFILE\.claude\claude-notification\gen-sound.ps1" -A
 | `-Freq1` / `-Freq2` | The two note pitches (Hz) |
 | `-Decay` | Higher = shorter, tighter tail |
 
-## How it works
+## 🛠️ How it works
 
 ClaudeNotification registers two [Claude Code hooks](https://docs.claude.com/en/docs/claude-code/hooks) in `~/.claude/settings.json`:
 
-- **`Notification`** → fires when Claude needs input or permission
-- **`Stop`** → fires when Claude finishes a turn
+| Hook | Fires when |
+|------|-----------|
+| **`Notification`** | Claude needs input or permission |
+| **`Stop`** | Claude finishes a turn |
 
 Both call `claude-notify.ps1`, which reads the hook's JSON payload, decides toast vs popup, plays the chime, and shows the alert. Hooks run `async` so they never block your session, and every error is swallowed so a hook can't break Claude Code.
 
-## Uninstall
+## 🧹 Uninstall
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 ```
 
-Removes only our hooks (leaving the rest of your settings untouched) and deletes the installed folder.
+Removes **only** our hooks (leaving the rest of your settings untouched) and deletes the installed folder.
 
-## Troubleshooting
+## 🩺 Troubleshooting
 
 **No notification at all?**
-1. Restart Claude Code — hooks load at startup, and a *new chat does not reload them*. Or open `/hooks` once.
+1. Restart Claude Code — hooks load at startup, and a *new chat does not reload them.* Or open `/hooks` once.
 2. Make sure `disableAllHooks` isn't `true` in `~/.claude/settings.json` (re-run install with `-Force` to fix).
 3. In `/hooks`, confirm `Notification` and `Stop` each list a hook.
 
-**The "Task done" popup fires on every turn** — that's by design (`Stop` fires whenever Claude finishes). To silence just that one, delete the `Stop` block from your `~/.claude/settings.json` `hooks` section; the input/permission ping keeps working.
+**The "Task done" popup fires on every turn** — that's by design (`Stop` fires whenever Claude finishes). To silence just that one, delete the `Stop` block from your `settings.json` `hooks` section; the input/permission ping keeps working.
 
-**Nothing appears but no errors** — the popup path doesn't rely on Windows notifications, so it should always show. If only the toast path fails, your Windows toasts are off — set `"mode": "popup"` in `config.json`.
+**Only the toast fails** — your Windows toasts are off. Set `"mode": "popup"` in `config.json` and you'll always get the popup.
 
-## Cross-platform?
+## 🌍 Cross-platform?
 
-v1 is Windows-only (PowerShell + WinForms). macOS/Linux support is welcome — see [DECISIONS.md](DECISIONS.md) for the rationale. PRs appreciated.
+v1 is Windows-only (PowerShell + WinForms). macOS/Linux support is welcome — see [DECISIONS.md](DECISIONS.md) for the rationale. **PRs appreciated.**
 
-## License
+## 💛 Contributing
 
-[MIT](LICENSE) © 2026 Akinalp Fidan
+Found a bug, want a new sound preset, or a `-NoStop` flag? Open an issue or a PR. If this saved you from staring at an idle terminal, a ⭐ helps others find it.
+
+## 📄 License
+
+[MIT](LICENSE) © 2026 [akinalpfdn](https://github.com/akinalpfdn)
