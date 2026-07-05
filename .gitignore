@@ -1,0 +1,11 @@
+# Generated at install time by gen-sound.ps1 (procedural, not committed)
+notify.wav
+scripts/notify.wav
+
+# settings.json backups created by the installer
+*.bak-*
+settings.json.bak-*
+
+# OS cruft
+Thumbs.db
+.DS_Store

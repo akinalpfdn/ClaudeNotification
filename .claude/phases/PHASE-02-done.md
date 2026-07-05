@@ -1,5 +1,5 @@
 # Phase 02 — Installer & Settings Integration
-Status: ACTIVE
+Status: DONE
 
 ## Goal
 One command installs/uninstalls the tool: lays down the scripts + sound and non-destructively wires the Notification + Stop hooks into `~/.claude/settings.json`.
