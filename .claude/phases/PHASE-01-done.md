@@ -1,5 +1,5 @@
 # Phase 01 — Core Notification Engine
-Status: ACTIVE
+Status: DONE
 
 ## Goal
 A self-contained runtime script that shows a Claude Code notification via an auto-detected backend (native toast if enabled, otherwise a focus-safe popup) and plays a soft procedural chime — never throwing into the hook.
