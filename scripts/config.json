@@ -4,5 +4,6 @@
   "durationSeconds": 4.5,
   "accentColor": "#40C4FF",
   "title": "Claude Code",
-  "clickToFocus": true
+  "clickToFocus": true,
+  "sessionInTitle": true
 }

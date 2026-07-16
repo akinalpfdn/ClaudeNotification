@@ -36,16 +36,19 @@ $cfg = [ordered]@{
     accentColor     = '#40C4FF'
     title           = 'Claude Code'
     clickToFocus    = $true
+    sessionInTitle  = $true
 }
 $cfgPath = Join-Path $root 'config.json'
 if (Test-Path $cfgPath) {
     try {
-        $j = Get-Content $cfgPath -Raw | ConvertFrom-Json
+        # -Encoding UTF8: a title like "Bildirim düzelt" is UTF-8 on disk, and
+        # PS 5.1 would otherwise read it as the ANSI code page and mangle it.
+        $j = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
         foreach ($k in @($cfg.Keys)) { if ($null -ne $j.$k) { $cfg[$k] = $j.$k } }
     } catch {}
 }
-if (-not $Title) { $Title = [string]$cfg.title }
-if (-not $Mode)  { $Mode  = [string]$cfg.mode }
+if (-not $Mode) { $Mode = [string]$cfg.mode }
+# $Title is resolved after the payload is read - it may name the chat.
 
 # ---------------------------------------------------------------------------
 # Resolve the message (explicit -Message wins, else read hook JSON from stdin)
@@ -104,6 +107,62 @@ if (-not $Message -and $payload) {
 if (-not $Message) { $Message = 'Waiting for your input' }
 
 $sessionCwd = if ($payload -and $payload.cwd) { [string]$payload.cwd } else { $null }
+
+# ---------------------------------------------------------------------------
+# Name the session, so three notifications from three Claudes stay tellable
+# apart. The chat's generated name is in the transcript as `ai-title` records,
+# rewritten as the chat evolves - the last one wins.
+#
+# Prefer that over the IDE window title, which shows the same name truncated
+# AND is really the active editor tab: open a .ts file and the title becomes
+# that filename, so a notification sourced from it would name the wrong thing.
+# ---------------------------------------------------------------------------
+function Get-SessionLabel($payload) {
+    if (-not $payload) { return $null }
+    $tp = [string]$payload.transcript_path
+    if ($tp -and (Test-Path $tp)) {
+        try {
+            $sid = [string]$payload.session_id
+            # Tail only: these files reach megabytes, and titles recur often.
+            # -Encoding UTF8 is required: transcripts are UTF-8 but PS 5.1 reads
+            # as the ANSI code page, which turns "düzelt" into "dÃ¼zelt".
+            $lines = @(Get-Content $tp -Tail 400 -Encoding UTF8 -ErrorAction Stop)
+            for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+                $o = $null
+                try { $o = $lines[$i] | ConvertFrom-Json } catch { continue }
+                if ($o.type -eq 'ai-title' -and $o.aiTitle) {
+                    if (-not $sid -or -not $o.sessionId -or $o.sessionId -eq $sid) {
+                        return [string]$o.aiTitle
+                    }
+                }
+            }
+        } catch {}
+    }
+    # Early in a chat there is no title yet; the folder still says which one.
+    if ($payload.cwd) {
+        try {
+            $leaf = Split-Path ([string]$payload.cwd) -Leaf
+            if ($leaf) { return $leaf }
+        } catch {}
+    }
+    return $null
+}
+
+# ---------------------------------------------------------------------------
+# Chime first, deliberately. Naming the session and finding its window cost
+# about a second between them, and the sound is the part that actually pulls
+# you back - it should not wait on either. Play() returns immediately.
+# ---------------------------------------------------------------------------
+if ($cfg.sound) {
+    try {
+        $wav = Join-Path $root 'notify.wav'
+        if (Test-Path $wav) { (New-Object System.Media.SoundPlayer $wav).Play() }
+        else { [System.Media.SystemSounds]::Asterisk.Play() }
+    } catch {}
+}
+
+if (-not $Title -and $cfg.sessionInTitle) { $Title = Get-SessionLabel $payload }
+if (-not $Title) { $Title = [string]$cfg.title }
 
 # ---------------------------------------------------------------------------
 # Click-to-focus: find the window this Claude session is running in.
@@ -190,24 +249,17 @@ public static class ClaudeNotifyWin {
                 if ([ClaudeNotifyWin]::Title($w) -like "*$n*") { return $w }
             }
         }
-        return $wins[0]   # a terminal window whose title says nothing about the project
+        # No title match. Terminals land here: a Windows Terminal window is titled
+        # after the active tab ("powershell"), not the project, and ConPTY hides
+        # which window actually hosts us. Focusing its window still beats nothing;
+        # with several terminal windows open this may pick the wrong one.
+        return $wins[0]
     }
     return [IntPtr]::Zero
 }
 
 $focusTarget = [IntPtr]::Zero
 if ($cfg.clickToFocus) { $focusTarget = Get-FocusTarget $sessionCwd }
-
-# ---------------------------------------------------------------------------
-# Soft procedural chime (played regardless of the visual backend)
-# ---------------------------------------------------------------------------
-if ($cfg.sound) {
-    try {
-        $wav = Join-Path $root 'notify.wav'
-        if (Test-Path $wav) { (New-Object System.Media.SoundPlayer $wav).Play() }
-        else { [System.Media.SystemSounds]::Asterisk.Play() }
-    } catch {}
-}
 
 # ---------------------------------------------------------------------------
 # Decide backend: toast only when the OS master toggle is on AND BurntToast exists
@@ -292,12 +344,14 @@ public static class ClaudeNotifyNative {
     $lblTitle.Text = $Title; $lblTitle.ForeColor = $col
     $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
     $lblTitle.SetBounds(20, 12, 344, 24)
+    $lblTitle.AutoEllipsis = $true   # chat names run long; clip, don't wrap into the message
     $form.Controls.Add($lblTitle)
 
     $lblMsg = New-Object System.Windows.Forms.Label
     $lblMsg.Text = $Message; $lblMsg.ForeColor = [System.Drawing.Color]::White
     $lblMsg.Font = New-Object System.Drawing.Font('Segoe UI', 10)
     $lblMsg.SetBounds(20, 38, 350, 48)
+    $lblMsg.AutoEllipsis = $true
     $form.Controls.Add($lblMsg)
 
     # Clicking anywhere on the popup pulls the session's window forward. The

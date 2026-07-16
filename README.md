@@ -23,6 +23,7 @@ Claude Code can already notify you… **if** Windows toasts are enabled. Turn Wi
 
 ## ✨ Features
 
+- 🏷️ **Tells you which Claude** — running three at once? The notification is titled with that chat's name, not a generic "Claude Code".
 - 🖱️ **Click it to jump back** — clicking the notification brings the exact window this Claude session is running in back to the front. The right one, even with several VS Code windows open. ([caveat](#-click-to-focus-and-toasts))
 - 🧠 **Smart backend** — native Windows toast when it works, a focus-safe popup when it doesn't. Decided automatically at runtime.
 - 🎯 **Never steals focus** — appears top-most in the corner without yanking you out of a fullscreen video or game.
@@ -71,8 +72,22 @@ The installer drops a `config.json` in `~/.claude/claude-notification/`. Edit it
 | `sound` | `true` | Play the chime |
 | `durationSeconds` | `4.5` | How long the popup stays on screen |
 | `accentColor` | `"#40C4FF"` | Popup accent bar + title color |
-| `title` | `"Claude Code"` | Notification title |
+| `title` | `"Claude Code"` | Notification title — used only when `sessionInTitle` is off or no session name is found |
+| `sessionInTitle` | `true` | Title the notification with the chat's name instead of a static string |
 | `clickToFocus` | `true` | Click the notification to focus the session's window. **Forces the popup backend** — see below |
+
+### 🏷️ Which Claude is that?
+
+Run three Claudes at once and "Task done" tells you nothing. With `sessionInTitle` on (the default) the notification is titled with the chat's own name instead:
+
+```
+Fix notification system for manual edits and permissions
+Needs permission: Bash — npm test
+```
+
+The name comes from the chat title Claude generates for the session, read out of the transcript the hook payload points at. Before Claude has named a new chat, the project folder is used instead. Set `sessionInTitle: false` to go back to a static `title`.
+
+Not taken from the IDE window title, deliberately: that's truncated, and it actually tracks the *active editor tab* — open a `.ts` file and the window title becomes that filename, so notifications would start naming the wrong thing.
 
 ### 🖱️ Click-to-focus and toasts
 
@@ -85,6 +100,15 @@ That's not laziness — a toast's click can only be caught by a registered AppId
 > **Upgrading from a version before this?** `clickToFocus` defaults to `true`, so if you were getting toasts you'll now get popups instead. Set `"clickToFocus": false` in `config.json` to get your toasts back.
 
 How it finds the right window: the notifier walks its own process ancestry (it's a child of `claude.exe`, which is a child of your terminal or IDE) up to the first ancestor that owns a window, then matches a window title against the `cwd` in the hook payload. The title match matters more than it sounds — one `Code.exe` process owns *every* VS Code window, so the obvious `MainWindowHandle` shortcut returns an arbitrary one of them and will happily focus the wrong project.
+
+**How well it works depends on where you run Claude:**
+
+| Where | What you get |
+|-------|--------------|
+| **VS Code / JetBrains** | Exact. The window title carries the workspace name, so the right window is picked even with several open. |
+| **Windows Terminal** | The window is focused, but not a specific **tab** — and its title is usually just `powershell`, so there's no project name to match on. With one terminal window that's fine; with several, it focuses the first one it finds, which may be the wrong one. |
+
+The terminal gap isn't an oversight: Windows Terminal runs your shell over ConPTY, so `GetConsoleWindow()` hands back a hidden pseudo-console rather than the real window, and there's no public API to activate a particular tab. Getting pulled back to the terminal window is the best available answer.
 
 ### 🎚️ Make the sound yours
 
@@ -146,7 +170,7 @@ Removes **only** our hooks (leaving the rest of your settings untouched) and del
 
 **I set `"mode": "toast"` but keep getting popups** — that's `clickToFocus` winning, by design. Set `"clickToFocus": false`. See [above](#-click-to-focus-and-toasts).
 
-**Clicking does nothing / focuses the wrong window** — the notifier matches a window title against the payload's `cwd`. If you've customised VS Code's `window.title` so it no longer contains the folder name, there's nothing to match on and it falls back to the first window it finds. Restoring `${rootName}` in `window.title` fixes it.
+**Clicking does nothing / focuses the wrong window** — the notifier matches a window title against the payload's `cwd`. If you've customised VS Code's `window.title` so it no longer contains the folder name, there's nothing to match on and it falls back to the first window it finds. Restoring `${rootName}` in `window.title` fixes it. In a terminal there's no project name in the title to begin with — see the [table above](#-click-to-focus-and-toasts).
 
 ## 🌍 Cross-platform?
 

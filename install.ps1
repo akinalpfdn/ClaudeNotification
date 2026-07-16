@@ -38,7 +38,13 @@ function Write-Note($m) { Write-Host "    ! $m" -ForegroundColor Yellow }
 
 function Read-Settings {
     if (-not (Test-Path $settingsPath)) { return [PSCustomObject]@{} }
-    $raw = Get-Content $settingsPath -Raw
+    # -Encoding UTF8 is not optional. settings.json is UTF-8 and can hold any
+    # language; PS 5.1 reads as the ANSI code page by default, and since we
+    # write UTF-8 back, every run would re-encode non-ASCII one layer deeper -
+    # "düşmana" -> "dÃ¼ÅŸmana" -> worse - silently, and the JSON stays valid
+    # so nothing complains. Measured: three installs took a real settings.json
+    # from 69KB/0 mojibake to 101KB with every Turkish rule destroyed.
+    $raw = Get-Content $settingsPath -Raw -Encoding UTF8
     if ([string]::IsNullOrWhiteSpace($raw)) { return [PSCustomObject]@{} }
     return ($raw | ConvertFrom-Json)
 }
@@ -120,11 +126,13 @@ Write-Ok "Copied scripts to $InstallDir"
 #    key (rather than copying the file) keeps customisations across an upgrade
 #    while still introducing any key a new version adds.
 $cfgPath  = Join-Path $InstallDir 'config.json'
-$c        = Get-Content (Join-Path $srcDir 'config.json') -Raw | ConvertFrom-Json
+$c        = Get-Content (Join-Path $srcDir 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $kept     = @()
 if (Test-Path $cfgPath) {
     try {
-        $old = Get-Content $cfgPath -Raw | ConvertFrom-Json
+        # -Encoding UTF8: a custom `title` in any non-English language would
+        # otherwise be re-encoded one layer deeper on every install.
+        $old = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
         foreach ($k in @($c.PSObject.Properties.Name)) {
             if (($old.PSObject.Properties.Name -contains $k) -and ($null -ne $old.$k)) {
                 $c.$k = $old.$k
