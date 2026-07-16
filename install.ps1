@@ -140,6 +140,14 @@ if ($NoSound) { $c.sound = $false }
 if ($kept.Count) { Write-Ok "Kept your existing config.json ($($kept -join ', '))" }
 else             { Write-Ok "Wrote config.json (mode=$($c.mode), sound=$($c.sound))" }
 
+# clickToFocus forces the popup backend, so an upgrade can flip a toast user to
+# popups without them changing anything. Say so rather than let them wonder.
+if ($c.clickToFocus -and ($kept -notcontains 'clickToFocus')) {
+    Write-Note "clickToFocus is ON: click a notification to bring this window forward."
+    Write-Note "It uses the popup backend, not native toasts - a toast's click can't"
+    Write-Note "be caught. Prefer toasts? Set clickToFocus:false in config.json."
+}
+
 # 3) generate the chime, but never overwrite one the user reshaped with
 #    gen-sound.ps1 - delete notify.wav (or re-run gen-sound.ps1) to change it.
 if (-not $NoSound) {
@@ -211,10 +219,15 @@ Write-Host "  scripts : $InstallDir"                     -ForegroundColor Gray
 Write-Host "  settings: $settingsPath (backup created)"  -ForegroundColor Gray
 Write-Host ""
 
-# 6) show one notification so the user sees it working
+# 6) show one notification so the user sees it working. Include a cwd so the test
+#    ping exercises click-to-focus exactly like a real hook does.
 if (-not $SkipTest) {
-    '{"message":"ClaudeNotification installed successfully"}' |
-        powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $InstallDir 'claude-notify.ps1')
+    $testPayload = [PSCustomObject]@{
+        hook_event_name = 'Notification'
+        cwd             = (Get-Location).Path
+        message         = 'ClaudeNotification installed - click me to focus this window'
+    } | ConvertTo-Json -Compress
+    $testPayload | powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $InstallDir 'claude-notify.ps1')
 }
 
 Write-Host "Restart Claude Code (or open /hooks once) so the hooks load." -ForegroundColor Green

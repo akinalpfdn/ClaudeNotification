@@ -1,5 +1,15 @@
 # Decisions
 
+## 2026-07-16 — Click-to-focus, and it outranks the toast backend
+**Chosen:** Clicking a notification focuses the window the session belongs to. New `clickToFocus` config key, default `true`. When it is on and a window resolves, the popup backend is used **even if `mode` is `"toast"`**. This supersedes the 2026-07-05 auto-detect decision for the default configuration.
+**Alternatives:** (a) leave the backend alone and let the feature silently not work under toasts; (b) support clicking on toasts too; (c) default `clickToFocus` to `false` so nobody's behaviour changes.
+**Why:** Catching a toast's click needs a registered AppId plus a handler process alive to receive the activation; this notifier exits seconds after firing. Under (a) a toast user gets a notification that looks clickable and isn't — worse than not shipping it. (b) is a large amount of machinery for one interaction. On (c): the project's whole premise is that toasts silently vanish for many users, so the popup is already the flagship path, and a feature defaulted off is a feature nobody finds. Users who want toasts have one explicit switch.
+**Measured before building, not assumed.** (1) A real `async: true` hook *can* walk its ancestry: `bash -> bash -> claude.exe -> Code.exe -> Code.exe(owns window)`. (2) `SetForegroundWindow` succeeds from the `WS_EX_NOACTIVATE` popup on a real click — foreground moved from WhatsApp to the target window — so no `AttachThreadInput` hack is needed. (3) **`MainWindowHandle` is unusable**: one `Code.exe` main process owns every VS Code window, and it returned two different windows on two runs minutes apart. Matching a window title against the payload `cwd` is therefore load-bearing, not a refinement; the obvious implementation would focus the wrong project intermittently.
+**Trade-offs:** Existing toast users who upgrade get popups until they set `clickToFocus:false` — called out in the README and printed by the installer. Title matching depends on VS Code's `window.title` containing the folder name; a user who customised it away falls back to the first window of the owning process. Non-IDE terminals resolve to the terminal window, not the specific tab.
+**Revisit if:** Claude Code exposes the owning window/PID in the hook payload (the ancestry walk and title matching both become unnecessary), or a toast activation path lands that doesn't need a resident listener.
+
+---
+
 ## 2026-07-16 — Permission pings come from `PermissionRequest`, not `Notification`
 **Chosen:** Register a third hook, `PermissionRequest`, to fire the permission notification, and narrow the `Notification` hook with `matcher: "idle_prompt|auth_success|agent_needs_input|elicitation_dialog"`.
 **Alternatives:** (a) keep `Notification` alone and rely on its documented `permission_prompt` type; (b) hook both events unmatched and de-duplicate inside the script with a timestamp file.

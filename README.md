@@ -23,6 +23,7 @@ Claude Code can already notify you… **if** Windows toasts are enabled. Turn Wi
 
 ## ✨ Features
 
+- 🖱️ **Click it to jump back** — clicking the notification brings the exact window this Claude session is running in back to the front. The right one, even with several VS Code windows open. ([caveat](#-click-to-focus-and-toasts))
 - 🧠 **Smart backend** — native Windows toast when it works, a focus-safe popup when it doesn't. Decided automatically at runtime.
 - 🎯 **Never steals focus** — appears top-most in the corner without yanking you out of a fullscreen video or game.
 - 🎵 **Soft procedural chime** — a gentle two-note sine tone, synthesized from scratch (no harsh system beep). Reshape the pitch, volume, and tail in one line.
@@ -71,6 +72,19 @@ The installer drops a `config.json` in `~/.claude/claude-notification/`. Edit it
 | `durationSeconds` | `4.5` | How long the popup stays on screen |
 | `accentColor` | `"#40C4FF"` | Popup accent bar + title color |
 | `title` | `"Claude Code"` | Notification title |
+| `clickToFocus` | `true` | Click the notification to focus the session's window. **Forces the popup backend** — see below |
+
+### 🖱️ Click-to-focus and toasts
+
+**`clickToFocus` overrides `mode`, including an explicit `"mode": "toast"`.** With it on you always get the popup.
+
+That's not laziness — a toast's click can only be caught by a registered AppId with a handler process still alive to receive it, and this notifier exits a few seconds after it fires. A toast would silently drop the feature and leave you clicking a notification that does nothing. Forcing the popup is the honest option.
+
+**So: if you want native toasts, set `"clickToFocus": false`.** You keep the chime and the toast, you just lose the click.
+
+> **Upgrading from a version before this?** `clickToFocus` defaults to `true`, so if you were getting toasts you'll now get popups instead. Set `"clickToFocus": false` in `config.json` to get your toasts back.
+
+How it finds the right window: the notifier walks its own process ancestry (it's a child of `claude.exe`, which is a child of your terminal or IDE) up to the first ancestor that owns a window, then matches a window title against the `cwd` in the hook payload. The title match matters more than it sounds — one `Code.exe` process owns *every* VS Code window, so the obvious `MainWindowHandle` shortcut returns an arbitrary one of them and will happily focus the wrong project.
 
 ### 🎚️ Make the sound yours
 
@@ -129,6 +143,10 @@ Removes **only** our hooks (leaving the rest of your settings untouched) and del
 **The "Task done" popup fires on every turn** — that's by design (`Stop` fires whenever Claude finishes). To silence just that one, delete the `Stop` block from your `settings.json` `hooks` section; the input/permission ping keeps working.
 
 **Only the toast fails** — your Windows toasts are off. Set `"mode": "popup"` in `config.json` and you'll always get the popup.
+
+**I set `"mode": "toast"` but keep getting popups** — that's `clickToFocus` winning, by design. Set `"clickToFocus": false`. See [above](#-click-to-focus-and-toasts).
+
+**Clicking does nothing / focuses the wrong window** — the notifier matches a window title against the payload's `cwd`. If you've customised VS Code's `window.title` so it no longer contains the folder name, there's nothing to match on and it falls back to the first window it finds. Restoring `${rootName}` in `window.title` fixes it.
 
 ## 🌍 Cross-platform?
 

@@ -9,6 +9,10 @@
     Message source: -Message parameter, else the hook's JSON payload on stdin.
     Config: config.json next to this script (parameters override it).
 
+    With clickToFocus on (the default), clicking the popup brings the window this
+    session belongs to back to the front - which forces the popup backend, since a
+    toast's click can't be caught without a registered AppId and a live listener.
+
     Never writes to stdout: a PermissionRequest hook's stdout is parsed as an
     allow/deny decision, and this script must only ever observe, never decide.
 #>
@@ -31,6 +35,7 @@ $cfg = [ordered]@{
     durationSeconds = 4.5
     accentColor     = '#40C4FF'
     title           = 'Claude Code'
+    clickToFocus    = $true
 }
 $cfgPath = Join-Path $root 'config.json'
 if (Test-Path $cfgPath) {
@@ -78,24 +83,120 @@ function Get-ToolSummary($payload) {
     return "$tool $([char]0x2014) $detail"
 }
 
-if (-not $Message) {
-    if ([Console]::IsInputRedirected) {
-        try {
-            $raw = [Console]::In.ReadToEnd()
-            if ($raw) {
-                $p = $raw | ConvertFrom-Json
-                if ($p.message) {
-                    $Message = [string]$p.message
-                }
-                elseif ($p.hook_event_name -eq 'PermissionRequest') {
-                    $summary = Get-ToolSummary $p
-                    $Message = if ($summary) { "Needs permission: $summary" } else { 'Needs your permission' }
-                }
-            }
-        } catch {}
+# Always drain stdin, even when -Message was passed: the Stop hook supplies its
+# own text but the payload still carries the cwd that click-to-focus needs.
+$payload = $null
+if ([Console]::IsInputRedirected) {
+    try {
+        $raw = [Console]::In.ReadToEnd()
+        if ($raw) { $payload = $raw | ConvertFrom-Json }
+    } catch {}
+}
+if (-not $Message -and $payload) {
+    if ($payload.message) {
+        $Message = [string]$payload.message
+    }
+    elseif ($payload.hook_event_name -eq 'PermissionRequest') {
+        $summary = Get-ToolSummary $payload
+        $Message = if ($summary) { "Needs permission: $summary" } else { 'Needs your permission' }
     }
 }
 if (-not $Message) { $Message = 'Waiting for your input' }
+
+$sessionCwd = if ($payload -and $payload.cwd) { [string]$payload.cwd } else { $null }
+
+# ---------------------------------------------------------------------------
+# Click-to-focus: find the window this Claude session is running in.
+#
+# We are a child of claude.exe, which is a child of the terminal or IDE, so we
+# walk our own ancestry to the first ancestor that owns a visible window.
+#
+# Do NOT use that process's MainWindowHandle. One Code.exe main process owns
+# EVERY VS Code window, and MainWindowHandle returns an arbitrary one of them -
+# measured returning a different window on two runs minutes apart. So enumerate
+# the process's windows and match a title against the payload's cwd instead;
+# the workspace name is in the title. cwd may sit below the workspace root, so
+# try each parent directory name too.
+# ---------------------------------------------------------------------------
+function Get-FocusTarget([string]$cwd) {
+    if (-not $cwd) { return [IntPtr]::Zero }
+    try {
+        if (-not ([System.Management.Automation.PSTypeName]'ClaudeNotifyWin').Type) {
+            Add-Type @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class ClaudeNotifyWin {
+    public delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern int  GetWindowTextLength(IntPtr h);
+    [DllImport("user32.dll")] public static extern int  GetWindowText(IntPtr h, StringBuilder s, int c);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    public static List<IntPtr> WindowsOf(uint pid) {
+        var r = new List<IntPtr>();
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p == pid && IsWindowVisible(h) && GetWindowTextLength(h) > 0) r.Add(h);
+            return true;
+        }, IntPtr.Zero);
+        return r;
+    }
+    public static string Title(IntPtr h) {
+        int n = GetWindowTextLength(h);
+        var sb = new StringBuilder(n + 1);
+        GetWindowText(h, sb, sb.Capacity);
+        return sb.ToString();
+    }
+}
+"@
+        }
+    } catch { return [IntPtr]::Zero }
+
+    $parent = @{}; $pname = @{}
+    try {
+        Get-CimInstance Win32_Process | ForEach-Object {
+            $parent[[int]$_.ProcessId] = [int]$_.ParentProcessId
+            $pname[[int]$_.ProcessId]  = [string]$_.Name
+        }
+    } catch { return [IntPtr]::Zero }
+
+    # cwd leaf first, then each parent dir - the workspace root is often above cwd
+    $names = @(); $p = $cwd
+    while ($p) {
+        $leaf = Split-Path $p -Leaf
+        if ($leaf) { $names += $leaf }
+        $up = Split-Path $p -Parent
+        if (-not $up -or $up -eq $p) { break }
+        $p = $up
+    }
+
+    $cur = $PID; $depth = 0
+    while ($parent.ContainsKey($cur) -and $depth -lt 14) {
+        $cur = $parent[$cur]
+        if (-not $cur -or -not $pname.ContainsKey($cur)) { break }
+        $depth++
+        # explorer.exe is everyone's ancestor; focusing the desktop is never the intent
+        if ($pname[$cur] -match '^(explorer|svchost|services|wininit|winlogon)\.exe$') { continue }
+        $wins = @()
+        try { $wins = [ClaudeNotifyWin]::WindowsOf([uint32]$cur) } catch {}
+        if ($wins.Count -eq 0) { continue }
+        foreach ($n in $names) {
+            foreach ($w in $wins) {
+                if ([ClaudeNotifyWin]::Title($w) -like "*$n*") { return $w }
+            }
+        }
+        return $wins[0]   # a terminal window whose title says nothing about the project
+    }
+    return [IntPtr]::Zero
+}
+
+$focusTarget = [IntPtr]::Zero
+if ($cfg.clickToFocus) { $focusTarget = Get-FocusTarget $sessionCwd }
 
 # ---------------------------------------------------------------------------
 # Soft procedural chime (played regardless of the visual backend)
@@ -124,6 +225,12 @@ $useToast = switch ($Mode) {
     default { (Test-ToastEnabled) -and [bool](Get-Module -ListAvailable -Name BurntToast) }
 }
 
+# clickToFocus outranks the backend choice, including an explicit mode:toast: a
+# toast's click can't be caught from a script that exits seconds later, so a
+# toast here would silently drop the feature. Set clickToFocus:false for toasts.
+# If no window resolved there is nothing to focus, so let the toast stand.
+if ($cfg.clickToFocus -and $focusTarget -ne [IntPtr]::Zero) { $useToast = $false }
+
 if ($useToast) {
     try {
         Import-Module BurntToast -ErrorAction Stop
@@ -139,7 +246,7 @@ if ($useToast) {
 # Focus-safe popup window (default, and fallback when toasts are unavailable)
 # ---------------------------------------------------------------------------
 function Show-Popup {
-    param([string]$Title, [string]$Message, [string]$Accent, [double]$Seconds)
+    param([string]$Title, [string]$Message, [string]$Accent, [double]$Seconds, [IntPtr]$FocusTarget)
 
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -193,6 +300,28 @@ public static class ClaudeNotifyNative {
     $lblMsg.SetBounds(20, 38, 350, 48)
     $form.Controls.Add($lblMsg)
 
+    # Clicking anywhere on the popup pulls the session's window forward. The
+    # labels sit on top of the form and swallow clicks, so every child needs the
+    # handler too. SetForegroundWindow is normally refused for a background
+    # process, but the click itself makes us the last-input process, which
+    # satisfies the rule even though the popup is WS_EX_NOACTIVATE.
+    $clicked = $false
+    if ($FocusTarget -ne [IntPtr]::Zero) {
+        $onClick = {
+            $script:clicked = $true
+            try {
+                if ([ClaudeNotifyWin]::IsIconic($FocusTarget)) {
+                    [void][ClaudeNotifyWin]::ShowWindow($FocusTarget, 9)   # SW_RESTORE
+                }
+                [void][ClaudeNotifyWin]::SetForegroundWindow($FocusTarget)
+            } catch {}
+        }
+        foreach ($c in @($form, $bar, $lblTitle, $lblMsg)) {
+            $c.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $c.Add_Click($onClick)
+        }
+    }
+
     $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $form.Location = New-Object System.Drawing.Point(($wa.Right - $form.Width - 16), ($wa.Bottom - $form.Height - 16))
 
@@ -206,11 +335,12 @@ public static class ClaudeNotifyNative {
     [void][ClaudeNotifyNative]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, (0x10 -bor 0x2 -bor 0x1))
 
     $end = (Get-Date).AddSeconds($Seconds)
-    while ((Get-Date) -lt $end) {
+    while ((Get-Date) -lt $end -and -not $clicked) {
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 40
     }
     $form.Close(); $form.Dispose()
 }
 
-Show-Popup -Title $Title -Message $Message -Accent ([string]$cfg.accentColor) -Seconds ([double]$cfg.durationSeconds)
+Show-Popup -Title $Title -Message $Message -Accent ([string]$cfg.accentColor) `
+           -Seconds ([double]$cfg.durationSeconds) -FocusTarget $focusTarget
