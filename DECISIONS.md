@@ -1,5 +1,14 @@
 # Decisions
 
+## 2026-07-16 — Permission pings come from `PermissionRequest`, not `Notification`
+**Chosen:** Register a third hook, `PermissionRequest`, to fire the permission notification, and narrow the `Notification` hook with `matcher: "idle_prompt|auth_success|agent_needs_input|elicitation_dialog"`.
+**Alternatives:** (a) keep `Notification` alone and rely on its documented `permission_prompt` type; (b) hook both events unmatched and de-duplicate inside the script with a timestamp file.
+**Why:** Measured, not assumed. A logging hook on both events, with a deliberately triggered permission prompt inside the VS Code extension, logged two `PermissionRequest` events and **zero** `Notification` events. The extension renders the permission dialog in its own UI and never routes it through the notification channel, so the documented `permission_prompt` type never arrives there — the tool stayed silent on the single prompt it exists to announce, until the unrelated 60-second idle notification fired. `PermissionRequest` fires in both terminal and extension. The matcher exists because in a plain terminal `permission_prompt` *does* fire, and both hooks would then pop for one prompt; an explicit type whitelist is cleaner than a timing-based debounce.
+**Trade-offs:** Three hooks to merge and unmerge instead of two. The matcher is a whitelist, so a *new* notification type added upstream is silently ignored until we add it. `PermissionRequest` can allow/deny via stdout, so the notifier must never print — mitigated by `async: true` (Claude Code doesn't read an async hook's output) plus a no-stdout rule documented in the script header and covered by a test.
+**Revisit if:** `Notification: permission_prompt` starts firing in the IDE extensions — then the extra hook is redundant and `Notification` alone would do.
+
+---
+
 ## 2026-07-05 — Windows-only for v1
 **Chosen:** Ship v1 as Windows-only (PowerShell + WinForms).
 **Alternatives:** Cross-platform (macOS `terminal-notifier`/`osascript`, Linux `notify-send`).

@@ -1,13 +1,16 @@
 <#
     claude-notify.ps1 - Claude Code desktop notification (Windows).
 
-    Invoked by the Notification and Stop hooks. Shows a native Windows toast when
-    toasts are enabled (and BurntToast is available); otherwise a focus-safe popup
-    window. Always plays a soft procedural chime. Every failure is swallowed so a
-    hook can never break your Claude Code session.
+    Invoked by the Notification, PermissionRequest and Stop hooks. Shows a native
+    Windows toast when toasts are enabled (and BurntToast is available); otherwise
+    a focus-safe popup window. Always plays a soft procedural chime. Every failure
+    is swallowed so a hook can never break your Claude Code session.
 
     Message source: -Message parameter, else the hook's JSON payload on stdin.
     Config: config.json next to this script (parameters override it).
+
+    Never writes to stdout: a PermissionRequest hook's stdout is parsed as an
+    allow/deny decision, and this script must only ever observe, never decide.
 #>
 param(
     [string]$Message,
@@ -41,14 +44,53 @@ if (-not $Mode)  { $Mode  = [string]$cfg.mode }
 
 # ---------------------------------------------------------------------------
 # Resolve the message (explicit -Message wins, else read hook JSON from stdin)
+#
+# Notification payloads ship a ready-made `message`. PermissionRequest ones do
+# not -- they carry `tool_name` + `tool_input`, so summarise the pending call to
+# say what is actually being asked for ("Needs permission: Bash -- npm test").
 # ---------------------------------------------------------------------------
+function Get-ToolSummary($payload) {
+    $tool = [string]$payload.tool_name
+    if (-not $tool) { return $null }
+    $in = $payload.tool_input
+    if (-not $in) { return $tool }
+
+    $detail = $null
+    foreach ($k in 'command', 'url', 'pattern') {
+        if ($in.$k) { $detail = [string]$in.$k; break }
+    }
+    if (-not $detail) {
+        # Paths: the leaf is what identifies the file; the directory is noise.
+        foreach ($k in 'file_path', 'notebook_path', 'path') {
+            if ($in.$k) {
+                $full = [string]$in.$k
+                $leaf = $null
+                try { $leaf = Split-Path $full -Leaf } catch {}
+                $detail = if ($leaf) { $leaf } else { $full }
+                break
+            }
+        }
+    }
+    if (-not $detail) { return $tool }
+
+    $detail = ($detail -replace '\s+', ' ').Trim()
+    if ($detail.Length -gt 90) { $detail = $detail.Substring(0, 89) + [char]0x2026 }
+    return "$tool $([char]0x2014) $detail"
+}
+
 if (-not $Message) {
     if ([Console]::IsInputRedirected) {
         try {
             $raw = [Console]::In.ReadToEnd()
             if ($raw) {
                 $p = $raw | ConvertFrom-Json
-                if ($p.message) { $Message = [string]$p.message }
+                if ($p.message) {
+                    $Message = [string]$p.message
+                }
+                elseif ($p.hook_event_name -eq 'PermissionRequest') {
+                    $summary = Get-ToolSummary $p
+                    $Message = if ($summary) { "Needs permission: $summary" } else { 'Needs your permission' }
+                }
             }
         } catch {}
     }

@@ -2,9 +2,12 @@
     install.ps1 - Install / uninstall ClaudeNotification for Claude Code (Windows).
 
     Copies the notification scripts into ~/.claude/claude-notification, generates
-    the chime, and NON-DESTRUCTIVELY merges the Notification + Stop hooks into
-    ~/.claude/settings.json (a timestamped backup is written first). Re-running is
-    idempotent. Nothing else in settings.json is touched.
+    the chime, and NON-DESTRUCTIVELY merges the Notification + PermissionRequest +
+    Stop hooks into ~/.claude/settings.json (a timestamped backup is written
+    first). Nothing else in settings.json is touched.
+
+    Re-running is how you update: hooks are replaced rather than stacked, and your
+    config.json and notify.wav are preserved.
 
     Usage:
       .\install.ps1                 # install / update
@@ -77,7 +80,7 @@ if ($Uninstall) {
         $s = Read-Settings
         if (($s.PSObject.Properties.Name -contains 'hooks') -and $s.hooks) {
             Backup-Settings
-            foreach ($ev in 'Notification', 'Stop') {
+            foreach ($ev in 'Notification', 'PermissionRequest', 'Stop') {
                 if ($s.hooks.PSObject.Properties.Name -contains $ev) {
                     $kept = @(@($s.hooks.$ev) | Where-Object { -not (Test-OurGroup $_) })
                     if ($kept.Count -eq 0) { $s.hooks.PSObject.Properties.Remove($ev) }
@@ -86,7 +89,7 @@ if ($Uninstall) {
             }
             if (@($s.hooks.PSObject.Properties.Name).Count -eq 0) { $s.PSObject.Properties.Remove('hooks') }
             Save-Settings $s
-            Write-Ok "Removed our Notification/Stop hooks (left everything else intact)"
+            Write-Ok "Removed our Notification/PermissionRequest/Stop hooks (left everything else intact)"
         }
         else { Write-Note "No hooks block in settings.json; nothing to unmerge" }
     }
@@ -104,27 +107,50 @@ if ($Uninstall) {
 # ---------------------------------------------------------------------------
 Write-Step "Installing ClaudeNotification"
 
-# 1) copy scripts
+# 1) copy scripts. Code is ours and always updates; config.json is the user's and
+#    is handled below - re-running install is the documented way to update, so it
+#    must never silently reset settings the README invites people to change.
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-foreach ($f in 'claude-notify.ps1', 'gen-sound.ps1', 'config.json') {
+foreach ($f in 'claude-notify.ps1', 'gen-sound.ps1') {
     Copy-Item (Join-Path $srcDir $f) (Join-Path $InstallDir $f) -Force
 }
 Write-Ok "Copied scripts to $InstallDir"
 
-# 2) seed config from flags
-if ($Mode -or $NoSound) {
-    $cfgPath = Join-Path $InstallDir 'config.json'
-    $c = Get-Content $cfgPath -Raw | ConvertFrom-Json
-    if ($Mode)    { $c.mode = $Mode }
-    if ($NoSound) { $c.sound = $false }
-    [System.IO.File]::WriteAllText($cfgPath, ($c | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding $false))
-    Write-Ok "config.json seeded (mode=$($c.mode), sound=$($c.sound))"
+# 2) config: defaults <- the user's existing values <- explicit flags. Merging by
+#    key (rather than copying the file) keeps customisations across an upgrade
+#    while still introducing any key a new version adds.
+$cfgPath  = Join-Path $InstallDir 'config.json'
+$c        = Get-Content (Join-Path $srcDir 'config.json') -Raw | ConvertFrom-Json
+$kept     = @()
+if (Test-Path $cfgPath) {
+    try {
+        $old = Get-Content $cfgPath -Raw | ConvertFrom-Json
+        foreach ($k in @($c.PSObject.Properties.Name)) {
+            if (($old.PSObject.Properties.Name -contains $k) -and ($null -ne $old.$k)) {
+                $c.$k = $old.$k
+                $kept += $k
+            }
+        }
+    }
+    catch { Write-Note "config.json was unreadable - rewriting it with defaults" }
 }
+if ($Mode)    { $c.mode  = $Mode }
+if ($NoSound) { $c.sound = $false }
+[System.IO.File]::WriteAllText($cfgPath, ($c | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding $false))
+if ($kept.Count) { Write-Ok "Kept your existing config.json ($($kept -join ', '))" }
+else             { Write-Ok "Wrote config.json (mode=$($c.mode), sound=$($c.sound))" }
 
-# 3) generate the chime
+# 3) generate the chime, but never overwrite one the user reshaped with
+#    gen-sound.ps1 - delete notify.wav (or re-run gen-sound.ps1) to change it.
 if (-not $NoSound) {
-    & (Join-Path $InstallDir 'gen-sound.ps1') | Out-Null
-    Write-Ok "Generated notify.wav"
+    $wav = Join-Path $InstallDir 'notify.wav'
+    if (Test-Path $wav) {
+        Write-Ok "Kept existing notify.wav (delete it to regenerate)"
+    }
+    else {
+        & (Join-Path $InstallDir 'gen-sound.ps1') | Out-Null
+        Write-Ok "Generated notify.wav"
+    }
 }
 
 # 4) merge hooks into settings.json (non-destructive)
@@ -137,14 +163,32 @@ $exe      = 'powershell -NoProfile -ExecutionPolicy Bypass -File'
 $notifCmd = '{0} "{1}\claude-notify.ps1"' -f $exe, $InstallDir
 $stopCmd  = '{0} "{1}\claude-notify.ps1" -Message "Task done"' -f $exe, $InstallDir
 
-foreach ($pair in @(@{ ev = 'Notification'; cmd = $notifCmd }, @{ ev = 'Stop'; cmd = $stopCmd })) {
+# Notification lists permission_prompt among its types, but the IDE extensions
+# never emit it - they draw the permission dialog themselves and it never reaches
+# the notification channel, so a Notification-only setup stays silent on exactly
+# the prompt you most need to hear about. PermissionRequest fires there, so it
+# owns the permission ping; Notification is matched down to everything else so a
+# plain terminal (where permission_prompt does fire) doesn't get two popups.
+$notifMatcher = 'idle_prompt|auth_success|agent_needs_input|elicitation_dialog'
+
+$plan = @(
+    @{ ev = 'Notification';      cmd = $notifCmd; matcher = $notifMatcher },
+    @{ ev = 'PermissionRequest'; cmd = $notifCmd; matcher = $null },
+    @{ ev = 'Stop';              cmd = $stopCmd;  matcher = $null }
+)
+
+foreach ($pair in $plan) {
     Confirm-Prop $s.hooks $pair.ev @()
-    $group = [PSCustomObject]@{ hooks = @([PSCustomObject]@{ type = 'command'; command = $pair.cmd; async = $true }) }
+    # async: fire-and-forget. On PermissionRequest this also means Claude Code
+    # never reads our stdout, so the notifier cannot influence the allow/deny.
+    $entry = @([PSCustomObject]@{ type = 'command'; command = $pair.cmd; async = $true })
+    $group = if ($pair.matcher) { [PSCustomObject]@{ matcher = $pair.matcher; hooks = $entry } }
+             else               { [PSCustomObject]@{ hooks = $entry } }
     $kept  = @(@($s.hooks.$($pair.ev)) | Where-Object { -not (Test-OurGroup $_) })   # drop our old copy => idempotent
     $kept += $group
     $s.hooks.$($pair.ev) = $kept
 }
-Write-Ok "Merged Notification + Stop hooks"
+Write-Ok "Merged Notification + PermissionRequest + Stop hooks"
 
 # 5) disableAllHooks guard
 $dahOn = ($s.PSObject.Properties.Name -contains 'disableAllHooks') -and ($s.disableAllHooks -eq $true)
@@ -174,4 +218,4 @@ if (-not $SkipTest) {
 }
 
 Write-Host "Restart Claude Code (or open /hooks once) so the hooks load." -ForegroundColor Green
-Write-Host "You'll get a ping when Claude needs input and when it finishes a turn." -ForegroundColor Green
+Write-Host "You'll get a ping when Claude asks permission, needs input, or finishes a turn." -ForegroundColor Green
