@@ -1,0 +1,8 @@
+{
+  "sound": true,
+  "soundFile": "/System/Library/Sounds/Glass.aiff",
+  "title": "Claude",
+  "sessionInTitle": true,
+  "onlyWhenUnfocused": true,
+  "focusTabOnNotify": true
+}

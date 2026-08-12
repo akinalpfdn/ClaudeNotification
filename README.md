@@ -6,6 +6,7 @@
 Get a soft chime and a clean popup the moment Claude needs your input, asks for permission, or finishes a task — so you can walk away and get pulled back *exactly* when it matters.
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)
+![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-000000?logo=apple&logoColor=white)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)
 ![For Claude Code](https://img.shields.io/badge/for-Claude%20Code-D97757)
 ![License](https://img.shields.io/badge/license-MIT-3DA639)
@@ -39,6 +40,14 @@ Claude Code can already notify you… **if** Windows toasts are enabled. Turn Wi
 git clone https://github.com/akinalpfdn/ClaudeNotification.git
 cd ClaudeNotification
 powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+On macOS:
+
+```sh
+git clone https://github.com/akinalpfdn/ClaudeNotification.git
+cd ClaudeNotification
+./install.sh
 ```
 
 Restart Claude Code (or open `/hooks` once) so the hooks load — you'll get a test ping right away. That's it.
@@ -151,6 +160,10 @@ All three call `claude-notify.ps1`, which reads the hook's JSON payload, decides
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 ```
 
+```sh
+./install.sh --uninstall     # macOS
+```
+
 Removes **only** our hooks (leaving the rest of your settings untouched) and deletes the installed folder.
 
 ## 🩺 Troubleshooting
@@ -172,9 +185,77 @@ Removes **only** our hooks (leaving the rest of your settings untouched) and del
 
 **Clicking does nothing / focuses the wrong window** — the notifier matches a window title against the payload's `cwd`. If you've customised VS Code's `window.title` so it no longer contains the folder name, there's nothing to match on and it falls back to the first window it finds. Restoring `${rootName}` in `window.title` fixes it. In a terminal there's no project name in the title to begin with — see the [table above](#-click-to-focus-and-toasts).
 
-## 🌍 Cross-platform?
+## 🍎 macOS
 
-v1 is Windows-only (PowerShell + WinForms). macOS/Linux support is welcome — see [DECISIONS.md](DECISIONS.md) for the rationale. **PRs appreciated.**
+Same idea, native tooling: `install.sh`, plain bash, AppleScript. Nothing to install
+beyond `jq` — no Homebrew packages, no menu-bar helper.
+
+Works in **Terminal.app**, Ghostty, iTerm2 and WezTerm.
+
+### What you get
+
+- **A chime and a notification** the moment Claude needs permission, goes idle, or
+  finishes a turn — the same three triggers as the Windows build.
+- **Titled with the session**, taken from the terminal tab's own title, so with
+  several Claudes running you can see at a glance which one wants you. Running
+  three? The notification says which.
+- **The right tab is already open when you get back.** The session's tab is
+  selected the moment the notification fires, in the background, without pulling
+  focus. Switch to your terminal and you are where the notification came from.
+- **Quiet while you are watching.** Nothing fires while the terminal is
+  frontmost — otherwise the Stop hook chimes after every single turn.
+
+### Configuration
+
+`install.sh` drops `config.macos.json` in `~/.claude/claude-notification/`.
+Re-running the installer keeps whatever you changed.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `sound` | `true` | Play a chime |
+| `soundFile` | `/System/Library/Sounds/Glass.aiff` | Any file `afplay` can read; 14 come with macOS |
+| `title` | `"Claude"` | Notification title prefix |
+| `sessionInTitle` | `true` | Append the tab title so you can tell sessions apart |
+| `onlyWhenUnfocused` | `true` | Stay quiet while the terminal is frontmost |
+| `focusTabOnNotify` | `true` | Select the session's tab when notifying |
+
+### Install options
+
+| Command | Effect |
+|---------|--------|
+| `./install.sh` | Install / update (idempotent) |
+| `./install.sh --no-sound` | Install without the chime |
+| `./install.sh --force` | Also flip `disableAllHooks: true` → `false` if it's set |
+| `./install.sh --uninstall` | Remove the hooks and installed files |
+
+### How the tab is identified
+
+Terminal.app, iTerm2 and WezTerm expose each tab's tty, so the session's tty
+matches it directly — no bookkeeping, and it survives a restart. Ghostty's tab
+object has no tty, so its tab is noted on `UserPromptSubmit` instead: the moment
+you submit a prompt, the tab you typed into is the selected one.
+
+Anything else still gets the chime and the notification; only the tab step is
+skipped.
+
+### Notes
+
+Notifications are posted by a tiny agent bundle (`~/Applications/ClaudeNotification.app`,
+built by the installer) rather than through `osascript`, so they are attributed to
+this tool instead of Script Editor.
+
+Getting to the right tab is handled by selecting it up front rather than by the
+notification's click. On macOS 26 a notification click cannot run code:
+`NSUserNotification`, which every CLI notifier still builds on, no longer delivers
+its callbacks. Selecting ahead of time is reliable and needs no permissions.
+
+Verified on macOS 26.5.1 with Terminal.app and Ghostty. The iTerm2 and WezTerm
+adapters are written against their documented APIs but were not exercised — they
+fail closed, so a wrong guess costs the tab step and nothing else.
+
+## 🌍 Linux?
+
+Not yet. **PRs appreciated** — see [DECISIONS.md](DECISIONS.md) for the rationale.
 
 ## 💛 Contributing
 
