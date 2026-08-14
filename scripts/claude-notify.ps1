@@ -149,11 +149,16 @@ function Get-SessionLabel($payload) {
 }
 
 # ---------------------------------------------------------------------------
-# Chime first, deliberately. Naming the session and finding its window cost
-# about a second between them, and the sound is the part that actually pulls
-# you back - it should not wait on either. Play() returns immediately.
+# The chime plays WITH the popup, never ahead of it. Naming the session and
+# finding its window cost up to a second between them (more on a cold start).
+# An earlier version played the sound first and ran both lookups before showing
+# anything, so the chime arrived alone and the popup trailed a second behind -
+# which just reads as lag. Now the popup is shown at once and the two lookups
+# fill it in while it is already on screen; the sound fires with it. See
+# Show-Popup, which does the resolving now.
 # ---------------------------------------------------------------------------
-if ($cfg.sound) {
+function Play-Chime {
+    if (-not $cfg.sound) { return }
     try {
         $wav = Join-Path $root 'notify.wav'
         if (Test-Path $wav) { (New-Object System.Media.SoundPlayer $wav).Play() }
@@ -161,8 +166,13 @@ if ($cfg.sound) {
     } catch {}
 }
 
-if (-not $Title -and $cfg.sessionInTitle) { $Title = Get-SessionLabel $payload }
-if (-not $Title) { $Title = [string]$cfg.title }
+# An instant title to paint immediately; the real chat name replaces it a beat
+# later, inside Show-Popup, once the transcript has been read.
+$initialTitle = $Title
+if (-not $initialTitle -and $cfg.sessionInTitle -and $payload -and $payload.cwd) {
+    try { $initialTitle = Split-Path ([string]$payload.cwd) -Leaf } catch {}
+}
+if (-not $initialTitle) { $initialTitle = [string]$cfg.title }
 
 # ---------------------------------------------------------------------------
 # Click-to-focus: find the window this Claude session is running in.
@@ -258,9 +268,6 @@ public static class ClaudeNotifyWin {
     return [IntPtr]::Zero
 }
 
-$focusTarget = [IntPtr]::Zero
-if ($cfg.clickToFocus) { $focusTarget = Get-FocusTarget $sessionCwd }
-
 # ---------------------------------------------------------------------------
 # Decide backend: toast only when the OS master toggle is on AND BurntToast exists
 # ---------------------------------------------------------------------------
@@ -271,34 +278,36 @@ function Test-ToastEnabled {
     } catch { return $true }
 }
 
+# clickToFocus forces the popup, since a toast's click can't be caught from a
+# script that exits seconds later. It no longer resolves the window up front to
+# decide - the popup finds its own target once shown. Set clickToFocus:false to
+# keep native toasts.
 $useToast = switch ($Mode) {
     'toast' { $true }
     'popup' { $false }
-    default { (Test-ToastEnabled) -and [bool](Get-Module -ListAvailable -Name BurntToast) }
+    default { if ($cfg.clickToFocus) { $false }
+              else { (Test-ToastEnabled) -and [bool](Get-Module -ListAvailable -Name BurntToast) } }
 }
 
-# clickToFocus outranks the backend choice, including an explicit mode:toast: a
-# toast's click can't be caught from a script that exits seconds later, so a
-# toast here would silently drop the feature. Set clickToFocus:false for toasts.
-# If no window resolved there is nothing to focus, so let the toast stand.
-if ($cfg.clickToFocus -and $focusTarget -ne [IntPtr]::Zero) { $useToast = $false }
-
 if ($useToast) {
+    # A toast has no click-to-focus, so only the session name is needed, and it
+    # shows with its own chime - there is no popup to stay in sync with.
+    if (-not $Title -and $cfg.sessionInTitle) { $Title = Get-SessionLabel $payload }
+    if (-not $Title) { $Title = [string]$cfg.title }
+    Play-Chime
     try {
         Import-Module BurntToast -ErrorAction Stop
         # -Silent: our custom chime already played, don't double up
         New-BurntToastNotification -Text $Title, $Message -Silent | Out-Null
         return
-    } catch {
-        $useToast = $false   # fall through to the popup
-    }
+    } catch { }   # fall through to the popup
 }
 
 # ---------------------------------------------------------------------------
 # Focus-safe popup window (default, and fallback when toasts are unavailable)
 # ---------------------------------------------------------------------------
 function Show-Popup {
-    param([string]$Title, [string]$Message, [string]$Accent, [double]$Seconds, [IntPtr]$FocusTarget)
+    param([string]$InitialTitle, [string]$Message, [string]$Accent, [double]$Seconds, $Payload, $Cfg)
 
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -341,7 +350,7 @@ public static class ClaudeNotifyNative {
     $form.Controls.Add($bar)
 
     $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = $Title; $lblTitle.ForeColor = $col
+    $lblTitle.Text = $InitialTitle; $lblTitle.ForeColor = $col
     $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
     $lblTitle.SetBounds(20, 12, 344, 24)
     $lblTitle.AutoEllipsis = $true   # chat names run long; clip, don't wrap into the message
@@ -353,28 +362,6 @@ public static class ClaudeNotifyNative {
     $lblMsg.SetBounds(20, 38, 350, 48)
     $lblMsg.AutoEllipsis = $true
     $form.Controls.Add($lblMsg)
-
-    # Clicking anywhere on the popup pulls the session's window forward. The
-    # labels sit on top of the form and swallow clicks, so every child needs the
-    # handler too. SetForegroundWindow is normally refused for a background
-    # process, but the click itself makes us the last-input process, which
-    # satisfies the rule even though the popup is WS_EX_NOACTIVATE.
-    $clicked = $false
-    if ($FocusTarget -ne [IntPtr]::Zero) {
-        $onClick = {
-            $script:clicked = $true
-            try {
-                if ([ClaudeNotifyWin]::IsIconic($FocusTarget)) {
-                    [void][ClaudeNotifyWin]::ShowWindow($FocusTarget, 9)   # SW_RESTORE
-                }
-                [void][ClaudeNotifyWin]::SetForegroundWindow($FocusTarget)
-            } catch {}
-        }
-        foreach ($c in @($form, $bar, $lblTitle, $lblMsg)) {
-            $c.Cursor = [System.Windows.Forms.Cursors]::Hand
-            $c.Add_Click($onClick)
-        }
-    }
 
     $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $form.Location = New-Object System.Drawing.Point(($wa.Right - $form.Width - 16), ($wa.Bottom - $form.Height - 16))
@@ -388,13 +375,50 @@ public static class ClaudeNotifyNative {
     [void][ClaudeNotifyNative]::ShowWindow($h, 4)                        # SW_SHOWNOACTIVATE
     [void][ClaudeNotifyNative]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, (0x10 -bor 0x2 -bor 0x1))
 
+    # The window is on screen now. Paint it, then fire the chime WITH it - this
+    # is the whole point: the two arrive together instead of sound-then-window.
+    $form.Refresh()
+    [System.Windows.Forms.Application]::DoEvents()
+    Play-Chime
+
+    # Only now do the slow lookups, with the popup already visible. It shows the
+    # project name until the transcript yields the real chat name, and the click
+    # arms once its target is found - typically within a second, before you'd
+    # click. Clicking anywhere pulls the session's window forward; the labels sit
+    # on top and swallow clicks, so every child gets the handler. A background
+    # process is normally refused SetForegroundWindow, but the click makes us the
+    # last-input process, which satisfies the rule despite WS_EX_NOACTIVATE.
+    if ($Cfg.sessionInTitle) {
+        $label = Get-SessionLabel $Payload
+        if ($label -and $label -ne $InitialTitle) { $lblTitle.Text = $label; $lblTitle.Refresh() }
+    }
+    $script:clicked = $false
+    if ($Cfg.clickToFocus) {
+        $target = Get-FocusTarget ([string]$Payload.cwd)
+        if ($target -ne [IntPtr]::Zero) {
+            $onClick = {
+                $script:clicked = $true
+                try {
+                    if ([ClaudeNotifyWin]::IsIconic($target)) {
+                        [void][ClaudeNotifyWin]::ShowWindow($target, 9)   # SW_RESTORE
+                    }
+                    [void][ClaudeNotifyWin]::SetForegroundWindow($target)
+                } catch {}
+            }.GetNewClosure()
+            foreach ($c in @($form, $bar, $lblTitle, $lblMsg)) {
+                $c.Cursor = [System.Windows.Forms.Cursors]::Hand
+                $c.Add_Click($onClick)
+            }
+        }
+    }
+
     $end = (Get-Date).AddSeconds($Seconds)
-    while ((Get-Date) -lt $end -and -not $clicked) {
+    while ((Get-Date) -lt $end -and -not $script:clicked) {
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 40
     }
     $form.Close(); $form.Dispose()
 }
 
-Show-Popup -Title $Title -Message $Message -Accent ([string]$cfg.accentColor) `
-           -Seconds ([double]$cfg.durationSeconds) -FocusTarget $focusTarget
+Show-Popup -InitialTitle $initialTitle -Message $Message -Accent ([string]$cfg.accentColor) `
+           -Seconds ([double]$cfg.durationSeconds) -Payload $payload -Cfg $cfg
