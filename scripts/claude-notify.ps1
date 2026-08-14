@@ -148,15 +148,7 @@ function Get-SessionLabel($payload) {
     return $null
 }
 
-# ---------------------------------------------------------------------------
-# The chime plays WITH the popup, never ahead of it. Naming the session and
-# finding its window cost up to a second between them (more on a cold start).
-# An earlier version played the sound first and ran both lookups before showing
-# anything, so the chime arrived alone and the popup trailed a second behind -
-# which just reads as lag. Now the popup is shown at once and the two lookups
-# fill it in while it is already on screen; the sound fires with it. See
-# Show-Popup, which does the resolving now.
-# ---------------------------------------------------------------------------
+# Played from Show-Popup, timed to fire with the window (not before it).
 function Play-Chime {
     if (-not $cfg.sound) { return }
     try {
@@ -166,8 +158,7 @@ function Play-Chime {
     } catch {}
 }
 
-# An instant title to paint immediately; the real chat name replaces it a beat
-# later, inside Show-Popup, once the transcript has been read.
+# Instant placeholder title; the real chat name replaces it once resolved.
 $initialTitle = $Title
 if (-not $initialTitle -and $cfg.sessionInTitle -and $payload -and $payload.cwd) {
     try { $initialTitle = Split-Path ([string]$payload.cwd) -Leaf } catch {}
@@ -375,48 +366,86 @@ public static class ClaudeNotifyNative {
     [void][ClaudeNotifyNative]::ShowWindow($h, 4)                        # SW_SHOWNOACTIVATE
     [void][ClaudeNotifyNative]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, (0x10 -bor 0x2 -bor 0x1))
 
-    # The window is on screen now. Paint it, then fire the chime WITH it - this
-    # is the whole point: the two arrive together instead of sound-then-window.
+    # Chime fires with the window, not before it, so the two land together.
     $form.Refresh()
     [System.Windows.Forms.Application]::DoEvents()
     Play-Chime
 
-    # Only now do the slow lookups, with the popup already visible. It shows the
-    # project name until the transcript yields the real chat name, and the click
-    # arms once its target is found - typically within a second, before you'd
-    # click. Clicking anywhere pulls the session's window forward; the labels sit
-    # on top and swallow clicks, so every child gets the handler. A background
-    # process is normally refused SetForegroundWindow, but the click makes us the
-    # last-input process, which satisfies the rule despite WS_EX_NOACTIVATE.
-    if ($Cfg.sessionInTitle) {
-        $label = Get-SessionLabel $Payload
-        if ($label -and $label -ne $InitialTitle) { $lblTitle.Text = $label; $lblTitle.Refresh() }
-    }
-    $script:clicked = $false
-    if ($Cfg.clickToFocus) {
-        $target = Get-FocusTarget ([string]$Payload.cwd)
-        if ($target -ne [IntPtr]::Zero) {
-            $onClick = {
-                $script:clicked = $true
-                try {
-                    if ([ClaudeNotifyWin]::IsIconic($target)) {
-                        [void][ClaudeNotifyWin]::ShowWindow($target, 9)   # SW_RESTORE
-                    }
-                    [void][ClaudeNotifyWin]::SetForegroundWindow($target)
-                } catch {}
-            }.GetNewClosure()
-            foreach ($c in @($form, $bar, $lblTitle, $lblMsg)) {
-                $c.Cursor = [System.Windows.Forms.Cursors]::Hand
-                $c.Add_Click($onClick)
+    # Lookups run on a background runspace (not this thread, or they'd freeze the
+    # popup and hold it open until done - ~15s cold). The dwell timer below starts
+    # now; results are applied only if they arrive before it elapses. A runspace,
+    # not Start-Job, so Get-FocusTarget's ancestry walk sees this process's pid.
+    $rsPs = $null; $rsHandle = $null
+    if ($Cfg.sessionInTitle -or $Cfg.clickToFocus) {
+        try {
+            # Carry the functions in as text and dot-source them there:
+            # InitialSessionState.Functions is null on PS 5.1, so its Add throws.
+            $defs = ''
+            foreach ($fn in 'Get-SessionLabel', 'Get-FocusTarget') {
+                $defs += "function $fn {`n" + (Get-Item "function:$fn").Definition + "`n}`n"
             }
-        }
+            # AddScript needs a STRING; a scriptblock keeps parent affinity and
+            # BeginInvoke fails with "error creating the pipeline".
+            $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
+            $rsPs = [powershell]::Create(); $rsPs.Runspace = $rs
+            [void]$rsPs.AddScript({
+                param($defs, $payload, $cwd, $doLabel, $doFocus)
+                . ([scriptblock]::Create($defs))
+                $r = @{ Label = $null; Target = [IntPtr]::Zero }
+                if ($doLabel) { try { $r.Label  = Get-SessionLabel $payload } catch {} }
+                if ($doFocus) { try { $r.Target = Get-FocusTarget $cwd }     catch {} }
+                $r
+            }.ToString())
+            [void]$rsPs.AddArgument($defs)
+            [void]$rsPs.AddArgument($Payload)
+            [void]$rsPs.AddArgument([string]$Payload.cwd)
+            [void]$rsPs.AddArgument([bool]$Cfg.sessionInTitle)
+            [void]$rsPs.AddArgument([bool]$Cfg.clickToFocus)
+            $rsHandle = $rsPs.BeginInvoke()
+        } catch { $rsPs = $null; $rsHandle = $null }
     }
 
+    # Every child gets the click handler (the labels sit on top and swallow
+    # clicks). The click makes us the last-input process, so SetForegroundWindow
+    # is allowed despite WS_EX_NOACTIVATE.
+    $script:clicked = $false
+    $applied = $false
     $end = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $end -and -not $script:clicked) {
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 40
+
+        if (-not $applied -and $rsHandle -and $rsHandle.IsCompleted) {
+            $applied = $true
+            $data = $null
+            try { $out = $rsPs.EndInvoke($rsHandle); if ($out) { $data = $out[0] } } catch {}
+            if ($data) {
+                if ($Cfg.sessionInTitle -and $data.Label -and $data.Label -ne $InitialTitle) {
+                    $lblTitle.Text = [string]$data.Label; $lblTitle.Refresh()
+                }
+                $target = [IntPtr]$data.Target
+                if ($Cfg.clickToFocus -and $target -ne [IntPtr]::Zero) {
+                    $onClick = {
+                        $script:clicked = $true
+                        try {
+                            if ([ClaudeNotifyWin]::IsIconic($target)) {
+                                [void][ClaudeNotifyWin]::ShowWindow($target, 9)   # SW_RESTORE
+                            }
+                            [void][ClaudeNotifyWin]::SetForegroundWindow($target)
+                        } catch {}
+                    }.GetNewClosure()
+                    foreach ($c in @($form, $bar, $lblTitle, $lblMsg)) {
+                        $c.Cursor = [System.Windows.Forms.Cursors]::Hand
+                        $c.Add_Click($onClick)
+                    }
+                }
+            }
+        }
     }
+
+    # Only dispose a runspace that has finished; a still-running one could block
+    # on a slow lookup. The process exits right after this, which reclaims it.
+    if ($rsHandle -and $rsHandle.IsCompleted -and $rsPs) { try { $rsPs.Runspace.Dispose(); $rsPs.Dispose() } catch {} }
     $form.Close(); $form.Dispose()
 }
 
