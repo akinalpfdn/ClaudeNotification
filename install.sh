@@ -45,6 +45,7 @@ die()  { printf '  \033[31m✗\033[0m %s\n' "$1" >&2; exit 1; }
 
 [[ "$(uname -s)" == "Darwin" ]] || die "This installer is for macOS. Windows users: install.ps1"
 command -v jq >/dev/null 2>&1 || die "jq is required: brew install jq"
+command -v python3 >/dev/null 2>&1 || die "python3 is required: xcode-select --install"
 
 backup_settings() {
   [[ -f "$SETTINGS" ]] || return 0
